@@ -14,7 +14,8 @@ class Post {
     String music = "", musicName = "", caption = "";
     int filter;
     float speed = 1f;
-    boolean liked;
+    boolean liked, saved, story;
+    long time;
     final List<String> comments = new ArrayList<>();
 
     static List<Post> load(Context c) {
@@ -33,6 +34,9 @@ class Post {
                 p.filter = o.optInt("filter");
                 p.speed = (float) o.optDouble("speed", 1);
                 p.liked = o.optBoolean("liked");
+                p.saved = o.optBoolean("saved");
+                p.story = o.optBoolean("story");
+                p.time = o.optLong("time");
                 JSONArray cm = o.optJSONArray("comments");
                 for (int j = 0; cm != null && j < cm.length(); j++) p.comments.add(cm.getString(j));
                 out.add(p);
@@ -48,6 +52,7 @@ class Post {
                 a.put(new JSONObject().put("media", p.media).put("photo", p.photo)
                         .put("music", p.music).put("musicName", p.musicName).put("caption", p.caption)
                         .put("filter", p.filter).put("speed", p.speed).put("liked", p.liked)
+                        .put("saved", p.saved).put("story", p.story).put("time", p.time)
                         .put("comments", new JSONArray(p.comments)));
             }
         } catch (JSONException ignored) { }

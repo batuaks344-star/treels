@@ -69,8 +69,15 @@ class FeedAdapter extends RecyclerView.Adapter<FeedAdapter.Page> {
         h.like.setOnClickListener(v -> { h.post.liked = !h.post.liked; paintLike(h.like, h.post); app.persist(); });
         TextView comment = action("💬\n" + h.post.comments.size());
         comment.setOnClickListener(v -> app.showComments(h.post, () -> comment.setText("💬\n" + h.post.comments.size())));
+        TextView save = action(h.post.saved ? "★\nKayıtlı" : "☆\nKaydet");
+        save.setOnClickListener(v -> {
+            h.post.saved = !h.post.saved;
+            save.setText(h.post.saved ? "★\nKayıtlı" : "☆\nKaydet");
+            app.persist();
+        });
         side.addView(h.like);
         side.addView(comment);
+        side.addView(save);
         FrameLayout.LayoutParams sp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
         sp.setMargins(0, 0, Ui.dp(app, 10), Ui.dp(app, 40));
         h.root.addView(side, sp);
