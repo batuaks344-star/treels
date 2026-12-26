@@ -19,6 +19,12 @@ import android.os.Bundle;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
+import android.widget.Switch;
+import android.view.animation.LinearInterpolator;
+import android.view.ViewGroup;
+import android.app.Dialog;
+import android.animation.ValueAnimator;
+import android.animation.ArgbEvaluator;
 import java.util.ArrayList;
 import android.text.util.Linkify;
 import android.text.TextWatcher;
@@ -58,6 +64,8 @@ public class MainActivity extends Activity {
     private FrameLayout content;
     private final ImageView[] tabViews = new ImageView[TABS.length];
     private boolean splashing, editing;
+    private FrameLayout screen;
+    private ValueAnimator background;
     private ImageView editAvatar;
     private FeedAdapter feed;
     private ViewPager2 pager;
@@ -70,6 +78,9 @@ public class MainActivity extends Activity {
     private MediaPlayer noteMusic;
 
     @Override protected void onCreate(Bundle state) {
+        int theme = prefs().getInt("theme", 0);
+        Ui.theme(theme);
+        setTheme(theme == 1 ? R.style.AppThemeLight : R.style.AppTheme);
         super.onCreate(state);
         posts = Post.load(this);
         removeOldStories();
@@ -78,8 +89,9 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Ui.BG);
         root.setFitsSystemWindows(true);
+        if (Ui.moving != null) animateBackground(root);
 
-        TextView logo = Ui.text(this, "TReels", 26, Color.WHITE);
+        TextView logo = Ui.text(this, "TReels", 26, Ui.FG);
         logo.setTypeface(null, Typeface.BOLD);
         logo.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), 0, Ui.dp(this, 8));
         logo.getPaint().setShader(new LinearGradient(0, 0, Ui.dp(this, 110), 0, Ui.PINK, Ui.PURPLE, Shader.TileMode.CLAMP));
@@ -107,13 +119,20 @@ public class MainActivity extends Activity {
             nav.addView(cell, new LinearLayout.LayoutParams(0, Ui.dp(this, 56), 1));
             tabViews[i] = icon;
         }
-        root.addView(nav);
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(Ui.CARD);
+        pill.setCornerRadius(Ui.dp(this, 32));
+        nav.setBackground(pill);
+        nav.setElevation(Ui.dp(this, 6));
+        LinearLayout.LayoutParams navParams = new LinearLayout.LayoutParams(-1, -2);
+        navParams.setMargins(Ui.dp(this, 14), Ui.dp(this, 6), Ui.dp(this, 14), Ui.dp(this, 10));
+        root.addView(nav, navParams);
 
-        FrameLayout screen = new FrameLayout(this);
+        screen = new FrameLayout(this);
         screen.addView(root);
         setContentView(screen);
         splashing = state == null;
-        open(0);
+        open(state == null ? HOME : PROFILE);
         if (splashing) splash(screen);
     }
 
@@ -128,7 +147,7 @@ public class MainActivity extends Activity {
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.mipmap.ic_launcher);
         cover.addView(logo, new LinearLayout.LayoutParams(Ui.dp(this, 140), Ui.dp(this, 140)));
-        TextView name = Ui.text(this, "TReels", 40, Color.WHITE);
+        TextView name = Ui.text(this, "TReels", 40, Ui.FG);
         name.setTypeface(null, Typeface.BOLD);
         name.setGravity(Gravity.CENTER);
         cover.addView(name);
@@ -166,12 +185,13 @@ public class MainActivity extends Activity {
         if (draft != null) discardDraft();
         tab = index;
         content.removeAllViews();
-        for (int i = 0; i < tabViews.length; i++) if (i != ADD) tabViews[i].setColorFilter(i == index ? Color.WHITE : 0xFF666677);
+        for (int i = 0; i < tabViews.length; i++) if (i != ADD) tabViews[i].setColorFilter(i == index ? Ui.PINK : Ui.GREY);
         editing = false;
         if (index == HOME) showHome();
         else if (index == EXPLORE) showExplore();
         else if (index == REELS) showFeed();
         else showProfile();
+        if (index != REELS) reveal(content.getChildAt(0), 45);
     }
 
     private void showFeed() {
@@ -179,7 +199,7 @@ public class MainActivity extends Activity {
         if (shown.isEmpty()) {
             LinearLayout empty = Ui.column(this);
             empty.setGravity(Gravity.CENTER);
-            TextView t = Ui.text(this, "Akış boş.\nİlk paylaşımını yap!", 20, Color.WHITE);
+            TextView t = Ui.text(this, "Akış boş.\nİlk paylaşımını yap!", 20, Ui.FG);
             t.setGravity(Gravity.CENTER);
             empty.addView(t);
             empty.addView(Ui.button(this, "＋ Ekle", v -> showAdd()));
@@ -187,6 +207,7 @@ public class MainActivity extends Activity {
             return;
         }
         pager = new ViewPager2(this);
+        pager.setBackgroundColor(Color.BLACK);
         pager.setOrientation(ViewPager2.ORIENTATION_VERTICAL);
         feed = new FeedAdapter(this, shown);
         pager.setAdapter(feed);
@@ -267,7 +288,7 @@ public class MainActivity extends Activity {
         l.setOrientation(LinearLayout.VERTICAL);
         l.setGravity(Gravity.CENTER_HORIZONTAL);
         l.addView(picture, new LinearLayout.LayoutParams(Ui.dp(this, 68), Ui.dp(this, 68)));
-        TextView t = Ui.text(this, name, 12, Color.WHITE);
+        TextView t = Ui.text(this, name, 12, Ui.FG);
         t.setGravity(Gravity.CENTER);
         t.setSingleLine();
         l.addView(t, new LinearLayout.LayoutParams(Ui.dp(this, 74), -2));
@@ -330,32 +351,40 @@ public class MainActivity extends Activity {
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.setPadding(pad, pad, pad, pad);
         head.addView(avatar(36), new LinearLayout.LayoutParams(Ui.dp(this, 36), Ui.dp(this, 36)));
-        TextView who = Ui.text(this, userName() + (p.musicName.isEmpty() ? "" : "\n♫ " + p.musicName), 14, Color.WHITE);
+        TextView who = Ui.text(this, userName() + (p.musicName.isEmpty() ? "" : "\n♫ " + p.musicName), 14, Ui.FG);
         who.setPadding(pad, 0, 0, 0);
         head.addView(who, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView more = Ui.text(this, "⋮", 22, Color.WHITE);
+        TextView more = Ui.text(this, "⋮", 22, Ui.FG);
         more.setPadding(pad, 0, 0, 0);
         more.setOnClickListener(v -> confirmDelete(p));
         head.addView(more);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(Ui.CARD);
+        shape.setCornerRadius(Ui.dp(this, 26));
+        l.setBackground(shape);
+        l.setClipToOutline(true);
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+        cardParams.setMargins(pad, 0, pad, pad);
+        l.setLayoutParams(cardParams);
         l.addView(head);
 
         ImageView picture = image(p);
         picture.setOnClickListener(v -> openReel(p));
-        l.addView(picture, new LinearLayout.LayoutParams(-1, getResources().getDisplayMetrics().widthPixels));
+        l.addView(picture, new LinearLayout.LayoutParams(-1, getResources().getDisplayMetrics().widthPixels - 2 * pad));
 
         LinearLayout actions = new LinearLayout(this);
-        actions.setPadding(pad, Ui.dp(this, 8), pad, 0);
-        TextView like = Ui.text(this, "", 24, Color.WHITE);
+        actions.setPadding(pad, Ui.dp(this, 8), pad, Ui.dp(this, 10));
+        TextView like = Ui.text(this, "", 24, Ui.FG);
         Runnable paint = () -> {
             like.setText(p.liked ? "♥ 1" : "♡ 0");
-            like.setTextColor(p.liked ? Ui.PINK : Color.WHITE);
+            like.setTextColor(p.liked ? Ui.PINK : Ui.FG);
         };
         paint.run();
         like.setOnClickListener(v -> { p.liked = !p.liked; paint.run(); persist(); });
-        TextView comment = Ui.text(this, "💬 " + p.comments.size(), 22, Color.WHITE);
+        TextView comment = Ui.text(this, "💬 " + p.comments.size(), 22, Ui.FG);
         comment.setPadding(Ui.dp(this, 20), 0, 0, 0);
         comment.setOnClickListener(v -> showComments(p, () -> comment.setText("💬 " + p.comments.size())));
-        TextView save = Ui.text(this, p.saved ? "★" : "☆", 26, Color.WHITE);
+        TextView save = Ui.text(this, p.saved ? "★" : "☆", 26, Ui.FG);
         save.setOnClickListener(v -> { p.saved = !p.saved; save.setText(p.saved ? "★" : "☆"); persist(); });
         actions.addView(like);
         actions.addView(comment);
@@ -363,7 +392,7 @@ public class MainActivity extends Activity {
         actions.addView(save);
         l.addView(actions);
         if (!p.caption.isEmpty()) {
-            TextView caption = Ui.text(this, userName() + "  " + p.caption, 14, Color.WHITE);
+            TextView caption = Ui.text(this, userName() + "  " + p.caption, 14, Ui.FG);
             caption.setPadding(pad, Ui.dp(this, 4), pad, Ui.dp(this, 14));
             l.addView(caption);
         }
@@ -380,6 +409,7 @@ public class MainActivity extends Activity {
         stopAll();
         content.removeAllViews();
         FrameLayout screen = new FrameLayout(this);
+        screen.setBackgroundColor(Color.BLACK);
         FrameLayout media = new FrameLayout(this);
         screen.addView(media);
         TextView info = Ui.text(this, userName() + (p.caption.isEmpty() ? "" : "\n" + p.caption)
@@ -504,17 +534,8 @@ public class MainActivity extends Activity {
             if (!old.isEmpty()) new File(old).delete();
             prefs().edit().putString("avatar", path).apply();
             if (editing) editAvatar.setImageBitmap(MediaBox.decode(path, 400));
-        } else if (request == NOTE_SONG) {
-            deleteNoteSong();
-            prefs().edit().putString("noteMusic", path).putString("noteMusicName", name).apply();
-            open(PROFILE);
-        } else if (request == SONG) {
-            if (draft == null) { new File(path).delete(); return; }
-            if (!draft.music.isEmpty()) new File(draft.music).delete();
-            draft.music = path;
-            draft.musicName = name;
-            songButton.setText("♫ " + name);
-            preview.show(this, previewBox, draft);
+        } else if (request == SONG || request == NOTE_SONG) {
+            askVisibility(path, name, request == NOTE_SONG);
         } else {
             if (draft != null) discardDraft();
             Post p = new Post();
@@ -522,6 +543,101 @@ public class MainActivity extends Activity {
             p.photo = request == PHOTO || request == SNAP;
             showEditor(p);
         }
+    }
+
+    private void askVisibility(String path, String name, boolean forNote) {
+        String[] choices = {"🔒 Özel: sadece paylaştığım kişiler", "🌍 Herkese açık: kütüphaneye eklensin\n(Bu şarkı benim ya da telifsiz)"};
+        final boolean[] open = {false};
+        new AlertDialog.Builder(this).setTitle(name)
+                .setSingleChoiceItems(choices, 0, (d, which) -> open[0] = which == 1)
+                .setPositiveButton("Ekle", (d, w) -> {
+                    List<Songs.Song> mine = Songs.mine(this);
+                    mine.add(0, new Songs.Song(path, name, open[0]));
+                    Songs.save(this, mine);
+                    useSong(Songs.copy(this, path), name, forNote);
+                })
+                .setOnCancelListener(d -> new File(path).delete())
+                .show();
+    }
+
+    private void useSong(String copy, String name, boolean forNote) {
+        if (copy == null) { toast("Şarkı alınamadı"); return; }
+        if (forNote) {
+            deleteNoteSong();
+            prefs().edit().putString("noteMusic", copy).putString("noteMusicName", name)
+                    .putLong("noteTime", System.currentTimeMillis()).apply();
+            open(PROFILE);
+        } else if (draft != null) {
+            if (!draft.music.isEmpty()) new File(draft.music).delete();
+            draft.music = copy;
+            draft.musicName = name;
+            songButton.setText("♫ " + name);
+            preview.show(this, previewBox, draft);
+        } else {
+            new File(copy).delete();
+        }
+    }
+
+    /** Muzik kutuphanesi: dinle, sec. */
+    private void showMusic(boolean forNote) {
+        preview.stop();
+        stopNote();
+        Dialog dialog = new Dialog(this, prefs().getInt("theme", 0) == 1 ? R.style.AppThemeLight : R.style.AppTheme);
+        LinearLayout box = Ui.column(this);
+        box.setFitsSystemWindows(true);
+        TextView title = Ui.text(this, "Müzik", 26, Ui.FG);
+        title.setTypeface(null, Typeface.BOLD);
+        box.addView(title);
+        box.addView(Ui.button(this, "＋ Telefonumdan şarkı ekle", v -> {
+            dialog.dismiss();
+            pick("audio/*", forNote ? NOTE_SONG : SONG);
+        }));
+        List<Songs.Song> mine = Songs.mine(this);
+        if (!mine.isEmpty()) box.addView(Ui.text(this, "Şarkılarım", 15, Ui.GREY));
+        for (Songs.Song song : mine) {
+            box.addView(songRow((song.open ? "🌍 " : "🔒 ") + song.name,
+                    () -> Songs.copy(this, song.path),
+                    copy -> { dialog.dismiss(); useSong(copy, song.name, forNote); }));
+        }
+        box.addView(Ui.text(this, "TReels parçaları (telifsiz)", 15, Ui.GREY));
+        for (int i = 0; i < Songs.NAMES.length; i++) {
+            final int index = i;
+            box.addView(songRow("♫ " + Songs.NAMES[i],
+                    () -> Songs.copy(this, getResources().openRawResource(Songs.FILES[index])),
+                    copy -> { dialog.dismiss(); useSong(copy, Songs.NAMES[index], forNote); }));
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        dialog.setContentView(scroll);
+        dialog.setOnDismissListener(d -> {
+            stopNote();
+            if (draft != null) preview.show(this, previewBox, draft);
+        });
+        dialog.show();
+        reveal(scroll, 60);
+    }
+
+    private interface Source { String copy(); }
+    private interface Picked { void use(String copy); }
+
+    private View songRow(String name, Source source, Picked picked) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView listen = Ui.text(this, "▶", 20, Ui.PINK);
+        listen.setPadding(Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 18), Ui.dp(this, 14));
+        listen.setOnClickListener(v -> {
+            stopNote();
+            String copy = source.copy();
+            if (copy == null) return;
+            noteMusic = MediaBox.audio(copy);
+            new File(copy).delete(); // acik dosya calmaya devam eder
+        });
+        TextView t = Ui.text(this, name, 16, Ui.FG);
+        TextView choose = small("Seç", v -> picked.use(source.copy()));
+        row.addView(listen);
+        row.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(choose, new LinearLayout.LayoutParams(Ui.dp(this, 64), -2));
+        return row;
     }
 
     private void discardDraft() {
@@ -547,7 +663,7 @@ public class MainActivity extends Activity {
             box.addView(chips(new String[]{"0.5x", "1x", "1.5x", "2x"}, 1, i -> { draft.speed = speeds[i]; preview.speed(speeds[i]); }));
         }
         box.addView(chips(new String[]{"Gönderi", "Hikaye (24 saat)"}, 0, i -> draft.story = i == 1));
-        songButton = Ui.button(this, "♫ Şarkı ekle", v -> pick("audio/*", SONG));
+        songButton = Ui.button(this, "♫ Şarkı ekle", v -> showMusic(false));
         box.addView(songButton);
         captionInput = new EditText(this);
         captionInput.setHint("Açıklama yaz...");
@@ -572,11 +688,16 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         for (int i = 0; i < names.length; i++) {
             final int index = i;
-            TextView t = Ui.text(this, names[i], 14, Color.WHITE);
+            TextView t = Ui.text(this, names[i], 14, Ui.FG);
             t.setPadding(Ui.dp(this, 14), Ui.dp(this, 8), Ui.dp(this, 14), Ui.dp(this, 8));
-            t.setBackgroundColor(i == selected ? Ui.PINK : Ui.CARD);
+            t.setBackground(chip(i == selected));
+            t.setTextColor(i == selected ? Color.WHITE : Ui.FG);
             t.setOnClickListener(v -> {
-                for (int j = 0; j < row.getChildCount(); j++) row.getChildAt(j).setBackgroundColor(j == index ? Ui.PINK : Ui.CARD);
+                for (int j = 0; j < row.getChildCount(); j++) {
+                    TextView other = (TextView) row.getChildAt(j);
+                    other.setBackground(chip(j == index));
+                    other.setTextColor(j == index ? Color.WHITE : Ui.FG);
+                }
                 choice.chose(index);
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
@@ -631,18 +752,18 @@ public class MainActivity extends Activity {
         header.addView(avatar(84), new LinearLayout.LayoutParams(Ui.dp(this, 84), Ui.dp(this, 84)));
         String[] stats = {published().size() + "\ngönderi", likes + "\nbeğeni", comments + "\nyorum"};
         for (String stat : stats) {
-            TextView t = Ui.text(this, stat, 15, Color.WHITE);
+            TextView t = Ui.text(this, stat, 15, Ui.FG);
             t.setGravity(Gravity.CENTER);
             header.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
         }
         box.addView(header);
-        TextView name = Ui.text(this, prefs().getString("fullName", userName()), 16, Color.WHITE);
+        TextView name = Ui.text(this, prefs().getString("fullName", userName()), 16, Ui.FG);
         name.setTypeface(null, Typeface.BOLD);
         name.setPadding(0, Ui.dp(this, 10), 0, 0);
         box.addView(name);
-        box.addView(Ui.text(this, "@" + userName(), 14, Ui.GREY));
+        box.addView(Ui.text(this, (prefs().getBoolean("private", false) ? "🔒 " : "") + "@" + userName(), 14, Ui.GREY));
         String bio = prefs().getString("bio", "");
-        if (!bio.isEmpty()) box.addView(Ui.text(this, bio, 14, Color.WHITE));
+        if (!bio.isEmpty()) box.addView(Ui.text(this, bio, 14, Ui.FG));
         String link = prefs().getString("link", "");
         if (!link.isEmpty()) {
             TextView t = Ui.text(this, "🔗 " + link, 14, 0xFF7AB8FF);
@@ -657,10 +778,7 @@ public class MainActivity extends Activity {
             prefs().edit().putString("note", text).putLong("noteTime", System.currentTimeMillis()).apply();
             open(PROFILE);
         })));
-        actions.addView(small("♫ Not şarkısı", v -> {
-            prefs().edit().putLong("noteTime", System.currentTimeMillis()).apply();
-            pick("audio/*", NOTE_SONG);
-        }));
+        actions.addView(small("♫ Not şarkısı", v -> showMusic(true)));
         box.addView(actions);
 
         FrameLayout list = new FrameLayout(this);
@@ -684,18 +802,91 @@ public class MainActivity extends Activity {
         box.addView(Ui.text(this, label, 13, Ui.GREY));
         EditText e = new EditText(this);
         e.setText(value);
-        e.setTextColor(Color.WHITE);
+        e.setTextColor(Ui.FG);
         e.setFilters(new InputFilter[]{new InputFilter.LengthFilter(max)});
         box.addView(e);
         return e;
     }
 
+    private GradientDrawable chip(boolean selected) {
+        GradientDrawable g = selected ? Ui.gradient(this) : new GradientDrawable();
+        if (!selected) g.setColor(Ui.CARD);
+        g.setCornerRadius(Ui.dp(this, 18));
+        return g;
+    }
+
+    private void animateBackground(View root) {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, Ui.moving.clone());
+        root.setBackground(g);
+        int[] c = Ui.moving;
+        background = ValueAnimator.ofFloat(0, 3);
+        background.setDuration(12000);
+        background.setRepeatCount(ValueAnimator.INFINITE);
+        background.setInterpolator(new LinearInterpolator());
+        ArgbEvaluator mix = new ArgbEvaluator();
+        background.addUpdateListener(a -> {
+            float value = (float) a.getAnimatedValue();
+            int step = (int) value % 3;
+            float f = value - (int) value;
+            int[] colors = new int[3];
+            for (int i = 0; i < 3; i++) colors[i] = (int) mix.evaluate(f, c[(step + i) % 3], c[(step + i + 1) % 3]);
+            g.setColors(colors);
+        });
+        background.start();
+    }
+
+    /** Sayfanin ogelerini isik yanar gibi sirayla getirir. */
+    private void reveal(View page, int gap) {
+        if (!(page instanceof ViewGroup)) return;
+        ViewGroup group = (ViewGroup) page;
+        if (group instanceof ScrollView && group.getChildCount() > 0) group = (ViewGroup) group.getChildAt(0);
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View v = group.getChildAt(i);
+            v.setAlpha(0);
+            v.setTranslationY(Ui.dp(this, 18));
+            v.animate().alpha(1).translationY(0).setStartDelay(Math.min(i, 14) * (long) gap).setDuration(320);
+        }
+    }
+
+    /** Perde: yazi belirir, kararir, sayfa yavasca aydinlanir. */
+    private void curtain(String words, Runnable build) {
+        FrameLayout cover = new FrameLayout(this);
+        cover.setBackgroundColor(0xFF000000);
+        cover.setClickable(true);
+        cover.setElevation(Ui.dp(this, 20));
+        TextView t = Ui.text(this, words, 20, Color.WHITE);
+        t.setGravity(Gravity.CENTER);
+        cover.addView(t, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+        screen.addView(cover);
+        cover.setAlpha(0);
+        t.setAlpha(0);
+        t.setScaleX(0.85f);
+        t.setScaleY(0.85f);
+        cover.animate().alpha(1).setDuration(220);
+        t.animate().alpha(1).scaleX(1).scaleY(1).setStartDelay(150).setDuration(400).withEndAction(() ->
+                t.animate().alpha(0).setStartDelay(250).setDuration(300).withEndAction(() -> {
+                    build.run();
+                    cover.animate().alpha(0).setDuration(600).withEndAction(() -> screen.removeView(cover));
+                }));
+    }
+
     private void showEditProfile() {
+        curtain("Profil düzenleme açılıyor…", () -> {
+            buildEditProfile();
+            reveal(content.getChildAt(0), 90);
+        });
+    }
+
+    private void closeEditProfile(String words) {
+        curtain(words, () -> open(PROFILE));
+    }
+
+    private void buildEditProfile() {
         stopAll();
         editing = true;
         content.removeAllViews();
         LinearLayout box = Ui.column(this);
-        TextView title = Ui.text(this, "Profili düzenle", 22, Color.WHITE);
+        TextView title = Ui.text(this, "Profili düzenle", 22, Ui.FG);
         title.setTypeface(null, Typeface.BOLD);
         box.addView(title);
 
@@ -720,6 +911,20 @@ public class MainActivity extends Activity {
         EditText user = field(box, "Kullanıcı adı", userName(), 24);
         EditText bio = field(box, "Biyografi", prefs().getString("bio", ""), 150);
         EditText link = field(box, "Bağlantı", prefs().getString("link", ""), 100);
+        Switch hidden = new Switch(this);
+        hidden.setText("🔒 Gizli hesap (sunucu bağlanınca geçerli olur)");
+        hidden.setTextColor(Ui.FG);
+        hidden.setChecked(prefs().getBoolean("private", false));
+        hidden.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
+        box.addView(hidden);
+
+        box.addView(Ui.text(this, "Tema", 13, Ui.GREY));
+        int current = prefs().getInt("theme", 0);
+        box.addView(chips(Ui.THEMES, current, i -> {
+            if (i == prefs().getInt("theme", 0)) return;
+            prefs().edit().putInt("theme", i).apply();
+            recreate();
+        }));
         box.addView(Ui.button(this, "Kaydet", v -> {
             String u = user.getText().toString().trim().toLowerCase(Locale.ROOT);
             if (!u.matches("[a-z0-9._]{3,24}")) {
@@ -729,8 +934,9 @@ public class MainActivity extends Activity {
             String full = fullName.getText().toString().trim();
             prefs().edit().putString("name", u).putString("fullName", full.isEmpty() ? u : full)
                     .putString("bio", bio.getText().toString().trim())
-                    .putString("link", link.getText().toString().trim()).apply();
-            open(PROFILE);
+                    .putString("link", link.getText().toString().trim())
+                    .putBoolean("private", hidden.isChecked()).apply();
+            closeEditProfile("Kaydedildi ✨");
         }));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
@@ -738,13 +944,13 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (editing) open(PROFILE);
+        if (editing) closeEditProfile("Kapanıyor…");
         else if (draft != null || tab != HOME) open(HOME);
         else super.onBackPressed();
     }
 
     private TextView small(String label, View.OnClickListener tap) {
-        TextView t = Ui.text(this, label, 14, Color.WHITE);
+        TextView t = Ui.text(this, label, 14, Ui.FG);
         t.setGravity(Gravity.CENTER);
         t.setPadding(0, Ui.dp(this, 9), 0, Ui.dp(this, 9));
         GradientDrawable shape = new GradientDrawable();
@@ -807,6 +1013,11 @@ public class MainActivity extends Activity {
     void persist() { Post.save(this, posts); }
 
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+    @Override protected void onDestroy() {
+        if (background != null) background.cancel();
+        super.onDestroy();
+    }
 
     @Override protected void onPause() {
         super.onPause();

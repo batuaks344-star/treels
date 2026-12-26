@@ -5,4 +5,11 @@
         <item name="android:navigationBarColor">@color/bg</item>
         <item name="android:colorAccent">#FF2D75</item>
     </style>
+    <style name="AppThemeLight" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/bg_light</item>
+        <item name="android:statusBarColor">@color/bg_light</item>
+        <item name="android:navigationBarColor">@color/bg_light</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:colorAccent">#FF2D55</item>
+    </style>
 </resources>
