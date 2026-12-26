@@ -1,0 +1,18 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.treels.app'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.treels.app'
+        minSdk 26
+        targetSdk 35
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
+        versionName '0.1'
+    }
+    // Sadece deneme imzasi: yeni surum eskisinin ustune kurulabilsin diye.
+    signingConfigs { debug { storeFile file('debug.keystore') } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+
+dependencies { implementation 'androidx.viewpager2:viewpager2:1.1.0' }
