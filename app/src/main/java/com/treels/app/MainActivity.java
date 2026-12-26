@@ -19,6 +19,7 @@ import android.os.Bundle;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
+import android.text.InputType;
 import android.widget.Switch;
 import android.view.animation.LinearInterpolator;
 import android.view.ViewGroup;
@@ -65,6 +66,7 @@ public class MainActivity extends Activity {
     private final ImageView[] tabViews = new ImageView[TABS.length];
     private boolean splashing, editing;
     private FrameLayout screen;
+    private View login;
     private ValueAnimator background;
     private ImageView editAvatar;
     private FeedAdapter feed;
@@ -133,6 +135,7 @@ public class MainActivity extends Activity {
         setContentView(screen);
         splashing = state == null;
         open(state == null ? HOME : PROFILE);
+        if (!Auth.loggedIn(this)) showLogin(false);
         if (splashing) splash(screen);
     }
 
@@ -169,6 +172,7 @@ public class MainActivity extends Activity {
         cover.postDelayed(() -> cover.animate().alpha(0).setDuration(350).withEndAction(() -> {
             screen.removeView(cover);
             splashing = false;
+            if (!Auth.loggedIn(this)) return;
             if (tab == REELS && draft == null) playCurrent();
         }), 1700);
     }
@@ -221,7 +225,7 @@ public class MainActivity extends Activity {
     private void playCurrent() {
         final ViewPager2 p = pager;
         final FeedAdapter f = feed;
-        if (p == null || f == null || splashing) return;
+        if (p == null || f == null || splashing || login != null) return;
         p.post(() -> {
             if (f != feed) return;
             RecyclerView list = (RecyclerView) p.getChildAt(0);
@@ -870,6 +874,94 @@ public class MainActivity extends Activity {
                 }));
     }
 
+    private interface Work { void run() throws Exception; }
+
+    /** Sunucu isini arka planda yapar; dugmeye iki kez basilamaz. */
+    private void server(View button, Work work, Runnable done) {
+        button.setEnabled(false);
+        button.setAlpha(0.5f);
+        new Thread(() -> {
+            String error = null;
+            try { work.run(); }
+            catch (Exception e) { error = e.getMessage() == null ? "Bir şeyler ters gitti" : e.getMessage(); }
+            final String message = error;
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                button.setEnabled(true);
+                button.setAlpha(1);
+                if (message != null) toast(message); else done.run();
+            });
+        }).start();
+    }
+
+    private EditText input(LinearLayout box, String hint, int type) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setSingleLine();
+        e.setInputType(type);
+        e.setTextColor(Ui.FG);
+        e.setHintTextColor(Ui.GREY);
+        box.addView(e);
+        return e;
+    }
+
+    private void showLogin(boolean signup) {
+        if (login != null) screen.removeView(login);
+        LinearLayout box = Ui.column(this);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.mipmap.ic_launcher);
+        box.addView(logo, new LinearLayout.LayoutParams(-1, Ui.dp(this, 96)));
+        TextView title = Ui.text(this, signup ? "TReels'e katıl" : "Tekrar hoş geldin", 26, Ui.FG);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 20));
+        box.addView(title);
+
+        EditText who = input(box, signup ? "E-posta" : "E-posta veya kullanıcı adı",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        EditText user = signup ? input(box, "Kullanıcı adı",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD) : null;
+        EditText pass = input(box, signup ? "Şifre (en az 8 karakter)" : "Şifre",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+
+        box.addView(Ui.button(this, signup ? "Hesap oluştur" : "Giriş yap", v -> {
+            String mail = who.getText().toString().trim().toLowerCase(Locale.ROOT);
+            String password = pass.getText().toString();
+            String name = signup ? user.getText().toString().trim().toLowerCase(Locale.ROOT) : "";
+            if (mail.isEmpty() || password.isEmpty()) { toast("Alanları doldur"); return; }
+            if (signup) {
+                if (!android.util.Patterns.EMAIL_ADDRESS.matcher(mail).matches()) { toast("Geçerli bir e-posta yaz"); return; }
+                if (!name.matches("[a-z0-9._]{3,24}")) { toast("Kullanıcı adı: en az 3 karakter; küçük harf (ç, ş, ı yok), rakam, . _"); return; }
+                if (password.length() < 8) { toast("Şifre en az 8 karakter olmalı"); return; }
+            }
+            server(v, () -> {
+                if (signup) Auth.register(this, mail, name, password);
+                else Auth.login(this, mail, password);
+            }, () -> {
+                screen.removeView(login);
+                login = null;
+                open(HOME);
+            });
+        }));
+        TextView other = Ui.text(this, signup ? "Hesabın var mı? Giriş yap" : "Hesabın yok mu? Kayıt ol", 15, Ui.PINK);
+        other.setGravity(Gravity.CENTER);
+        other.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 14));
+        other.setOnClickListener(v -> showLogin(!signup));
+        box.addView(other);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setFitsSystemWindows(true);
+        scroll.setBackgroundColor(Ui.BG);
+        scroll.setClickable(true);
+        scroll.addView(box);
+        login = scroll;
+        // Acilis animasyonu varsa onun altinda kalsin.
+        screen.addView(scroll, 1);
+        reveal(scroll, 70);
+    }
+
     private void showEditProfile() {
         curtain("Profil düzenleme açılıyor…", () -> {
             buildEditProfile();
@@ -932,18 +1024,28 @@ public class MainActivity extends Activity {
                 return;
             }
             String full = fullName.getText().toString().trim();
-            prefs().edit().putString("name", u).putString("fullName", full.isEmpty() ? u : full)
-                    .putString("bio", bio.getText().toString().trim())
-                    .putString("link", link.getText().toString().trim())
-                    .putBoolean("private", hidden.isChecked()).apply();
-            closeEditProfile("Kaydedildi ✨");
+            String name = full.isEmpty() ? u : full;
+            String about = bio.getText().toString().trim();
+            String site = link.getText().toString().trim();
+            boolean closed = hidden.isChecked();
+            server(v, () -> Auth.saveProfile(this, u, name, about, site, closed), () -> {
+                prefs().edit().putString("name", u).putString("fullName", name).putString("bio", about)
+                        .putString("link", site).putBoolean("private", closed).apply();
+                closeEditProfile("Kaydedildi ✨");
+            });
         }));
+        box.addView(small("Çıkış yap", v -> {
+            Auth.logout(this);
+            open(HOME);
+            showLogin(false);
+        }), new LinearLayout.LayoutParams(-1, -2));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
         content.addView(scroll);
     }
 
     @Override public void onBackPressed() {
+        if (login != null) { finish(); return; }
         if (editing) closeEditProfile("Kapanıyor…");
         else if (draft != null || tab != HOME) open(HOME);
         else super.onBackPressed();
