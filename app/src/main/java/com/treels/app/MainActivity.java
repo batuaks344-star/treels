@@ -19,6 +19,10 @@ import android.os.Bundle;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
+import java.util.Locale;
+import android.graphics.drawable.GradientDrawable;
+import android.view.animation.OvershootInterpolator;
+import android.view.View;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
@@ -40,12 +44,13 @@ import java.util.List;
 
 public class MainActivity extends Activity {
     private static final int VIDEO = 1, PHOTO = 2, RECORD = 3, SNAP = 4, SONG = 5, NOTE_SONG = 6;
-    private static final String[] TABS = {"▶\nAkış", "＋\nEkle", "☺\nProfil"};
+    private static final int[] TABS = {R.drawable.ic_home, R.drawable.ic_add, R.drawable.ic_person};
     private static final long DAY = 24 * 60 * 60 * 1000L;
 
     private List<Post> posts;
     private FrameLayout content;
-    private final TextView[] tabViews = new TextView[TABS.length];
+    private final ImageView[] tabViews = new ImageView[TABS.length];
+    private boolean splashing;
     private FeedAdapter feed;
     private ViewPager2 pager;
     private int tab;
@@ -77,16 +82,67 @@ public class MainActivity extends Activity {
         LinearLayout nav = new LinearLayout(this);
         for (int i = 0; i < TABS.length; i++) {
             final int index = i;
-            TextView t = Ui.text(this, TABS[i], 13, Ui.GREY);
-            t.setGravity(Gravity.CENTER);
-            t.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
-            t.setOnClickListener(v -> { if (index == 1) showAdd(); else open(index); });
-            nav.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
-            tabViews[i] = t;
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(TABS[i]);
+            icon.setScaleType(ImageView.ScaleType.CENTER);
+            FrameLayout cell = new FrameLayout(this);
+            if (i == 1) { // ortadaki renkli ekle dugmesi
+                icon.setBackground(Ui.gradient(this));
+                cell.addView(icon, new FrameLayout.LayoutParams(Ui.dp(this, 58), Ui.dp(this, 38), Gravity.CENTER));
+            } else {
+                cell.addView(icon, new FrameLayout.LayoutParams(-1, -1));
+            }
+            View.OnClickListener tap = v -> { if (index == 1) showAdd(); else open(index); };
+            cell.setOnClickListener(tap);
+            icon.setOnClickListener(tap);
+            nav.addView(cell, new LinearLayout.LayoutParams(0, Ui.dp(this, 56), 1));
+            tabViews[i] = icon;
         }
         root.addView(nav);
-        setContentView(root);
+
+        FrameLayout screen = new FrameLayout(this);
+        screen.addView(root);
+        setContentView(screen);
+        splashing = state == null;
         open(0);
+        if (splashing) splash(screen);
+    }
+
+    /** Acilis animasyonu ve sesi. */
+    private void splash(FrameLayout screen) {
+        LinearLayout cover = new LinearLayout(this);
+        cover.setOrientation(LinearLayout.VERTICAL);
+        cover.setGravity(Gravity.CENTER);
+        cover.setBackgroundColor(Ui.BG);
+        cover.setClickable(true);
+
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.mipmap.ic_launcher);
+        cover.addView(logo, new LinearLayout.LayoutParams(Ui.dp(this, 140), Ui.dp(this, 140)));
+        TextView name = Ui.text(this, "TReels", 40, Color.WHITE);
+        name.setTypeface(null, Typeface.BOLD);
+        name.setGravity(Gravity.CENTER);
+        cover.addView(name);
+        screen.addView(cover);
+
+        logo.setScaleX(0);
+        logo.setScaleY(0);
+        logo.setRotation(-90);
+        logo.animate().scaleX(1).scaleY(1).rotation(0).setDuration(800).setInterpolator(new OvershootInterpolator());
+        name.setAlpha(0);
+        name.setTranslationY(Ui.dp(this, 40));
+        name.animate().alpha(1).translationY(0).setStartDelay(500).setDuration(600);
+
+        MediaPlayer jingle = MediaPlayer.create(this, R.raw.acilis);
+        if (jingle != null) {
+            jingle.setOnCompletionListener(MediaPlayer::release);
+            jingle.start();
+        }
+        cover.postDelayed(() -> cover.animate().alpha(0).setDuration(350).withEndAction(() -> {
+            screen.removeView(cover);
+            splashing = false;
+            if (tab == 0 && draft == null) playCurrent();
+        }), 1700);
     }
 
     private void stopAll() {
@@ -101,7 +157,7 @@ public class MainActivity extends Activity {
         if (draft != null) discardDraft();
         tab = index;
         content.removeAllViews();
-        for (int i = 0; i < tabViews.length; i++) tabViews[i].setTextColor(i == index ? Color.WHITE : Ui.GREY);
+        for (int i = 0; i < tabViews.length; i++) if (i != 1) tabViews[i].setColorFilter(i == index ? Color.WHITE : 0xFF666677);
         if (index == 0) showFeed(); else showProfile();
     }
 
@@ -130,7 +186,7 @@ public class MainActivity extends Activity {
     private void playCurrent() {
         final ViewPager2 p = pager;
         final FeedAdapter f = feed;
-        if (p == null || f == null) return;
+        if (p == null || f == null || splashing) return;
         p.post(() -> {
             if (f != feed) return;
             RecyclerView list = (RecyclerView) p.getChildAt(0);
@@ -307,22 +363,45 @@ public class MainActivity extends Activity {
             });
             box.addView(bubble);
         }
-        box.addView(Ui.text(this, "@" + userName(), 26, Color.WHITE));
-        int likes = 0;
-        for (Post p : posts) if (p.liked) likes++;
-        box.addView(Ui.text(this, posts.size() + " gönderi · " + likes + " beğeni", 15, Ui.GREY));
-        box.addView(Ui.button(this, "💭 Not yaz", v -> ask("Notun", prefs().getString("note", ""), text -> {
+        int likes = 0, comments = 0;
+        for (Post p : posts) {
+            if (p.liked) likes++;
+            comments += p.comments.size();
+        }
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView avatar = Ui.text(this, userName().substring(0, 1).toUpperCase(new Locale("tr")), 34, Color.WHITE);
+        avatar.setGravity(Gravity.CENTER);
+        GradientDrawable circle = Ui.gradient(this);
+        circle.setShape(GradientDrawable.OVAL);
+        avatar.setBackground(circle);
+        header.addView(avatar, new LinearLayout.LayoutParams(Ui.dp(this, 84), Ui.dp(this, 84)));
+        String[] stats = {posts.size() + "\ngönderi", likes + "\nbeğeni", comments + "\nyorum"};
+        for (String stat : stats) {
+            TextView t = Ui.text(this, stat, 15, Color.WHITE);
+            t.setGravity(Gravity.CENTER);
+            header.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        box.addView(header);
+        TextView handle = Ui.text(this, "@" + userName(), 18, Color.WHITE);
+        handle.setTypeface(null, Typeface.BOLD);
+        handle.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 6));
+        box.addView(handle);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.addView(small("💭 Not", v -> ask("Notun", prefs().getString("note", ""), text -> {
             prefs().edit().putString("note", text).putLong("noteTime", System.currentTimeMillis()).apply();
             open(2);
         })));
-        box.addView(Ui.button(this, "♫ Nota şarkı ekle", v -> {
+        actions.addView(small("♫ Şarkı", v -> {
             prefs().edit().putLong("noteTime", System.currentTimeMillis()).apply();
             pick("audio/*", NOTE_SONG);
         }));
-        box.addView(Ui.button(this, "Adını değiştir", v -> ask("Kullanıcı adı", userName(), name -> {
+        actions.addView(small("✎ Adın", v -> ask("Kullanıcı adı", userName(), name -> {
             if (!name.isEmpty()) prefs().edit().putString("name", name).apply();
             open(2);
         })));
+        box.addView(actions);
 
         GridLayout grid = new GridLayout(this);
         grid.setColumnCount(3);
@@ -350,6 +429,21 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
         content.addView(scroll);
+    }
+
+    private TextView small(String label, View.OnClickListener tap) {
+        TextView t = Ui.text(this, label, 14, Color.WHITE);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, Ui.dp(this, 9), 0, Ui.dp(this, 9));
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(Ui.CARD);
+        shape.setCornerRadius(Ui.dp(this, 10));
+        t.setBackground(shape);
+        t.setOnClickListener(tap);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+        lp.setMargins(Ui.dp(this, 3), Ui.dp(this, 4), Ui.dp(this, 3), Ui.dp(this, 12));
+        t.setLayoutParams(lp);
+        return t;
     }
 
     private Bitmap thumbnail(Post p) {
