@@ -2,19 +2,33 @@ package com.treels.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Shader;
+import android.graphics.Typeface;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.GridLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import androidx.core.content.FileProvider;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewpager2.widget.ViewPager2;
 import java.io.File;
@@ -23,12 +37,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
-    private static final int PICK_VIDEO = 1;
-    private static final String[] TABS = {"▶\nAkış", "♫\nMüzik", "＋\nEkle", "☺\nProfil"};
+    private static final int VIDEO = 1, PHOTO = 2, RECORD = 3, SNAP = 4, SONG = 5, NOTE_SONG = 6;
+    private static final String[] TABS = {"▶\nAkış", "＋\nEkle", "☺\nProfil"};
+    private static final long DAY = 24 * 60 * 60 * 1000L;
 
     private List<Post> posts;
     private FrameLayout content;
@@ -36,6 +49,12 @@ public class MainActivity extends Activity {
     private FeedAdapter feed;
     private ViewPager2 pager;
     private int tab;
+    private Post draft;              // duzenlenen, henuz paylasilmamis gonderi
+    private final MediaBox preview = new MediaBox();
+    private FrameLayout previewBox;
+    private TextView songButton;
+    private EditText captionInput;
+    private MediaPlayer noteMusic;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -47,7 +66,7 @@ public class MainActivity extends Activity {
         root.setFitsSystemWindows(true);
 
         TextView logo = Ui.text(this, "TReels", 26, Color.WHITE);
-        logo.setTypeface(null, android.graphics.Typeface.BOLD);
+        logo.setTypeface(null, Typeface.BOLD);
         logo.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), 0, Ui.dp(this, 8));
         logo.getPaint().setShader(new LinearGradient(0, 0, Ui.dp(this, 110), 0, Ui.PINK, Ui.PURPLE, Shader.TileMode.CLAMP));
         root.addView(logo);
@@ -61,7 +80,7 @@ public class MainActivity extends Activity {
             TextView t = Ui.text(this, TABS[i], 13, Ui.GREY);
             t.setGravity(Gravity.CENTER);
             t.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
-            t.setOnClickListener(v -> open(index));
+            t.setOnClickListener(v -> { if (index == 1) showAdd(); else open(index); });
             nav.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
             tabViews[i] = t;
         }
@@ -70,23 +89,27 @@ public class MainActivity extends Activity {
         open(0);
     }
 
-    private void open(int index) {
-        if (index == 2) { showAdd(); return; }
+    private void stopAll() {
         if (feed != null) feed.stop();
+        preview.stop();
+        stopNote();
+    }
+
+    private void open(int index) {
+        stopAll();
         feed = null;
+        if (draft != null) discardDraft();
         tab = index;
         content.removeAllViews();
         for (int i = 0; i < tabViews.length; i++) tabViews[i].setTextColor(i == index ? Color.WHITE : Ui.GREY);
-        if (index == 0) showFeed();
-        else if (index == 1) showMusic();
-        else showProfile();
+        if (index == 0) showFeed(); else showProfile();
     }
 
     private void showFeed() {
         if (posts.isEmpty()) {
             LinearLayout empty = Ui.column(this);
             empty.setGravity(Gravity.CENTER);
-            TextView t = Ui.text(this, "Akış boş.\nİlk videonu ekle!", 20, Color.WHITE);
+            TextView t = Ui.text(this, "Akış boş.\nİlk paylaşımını yap!", 20, Color.WHITE);
             t.setGravity(Gravity.CENTER);
             empty.addView(t);
             empty.addView(Ui.button(this, "＋ Ekle", v -> showAdd()));
@@ -116,110 +139,242 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void showMusic() {
-        LinearLayout box = Ui.column(this);
-        box.addView(Ui.text(this, "Müzik ve video ara", 22, Color.WHITE));
-        EditText query = new EditText(this);
-        query.setHint("Şarkı, sanatçı, video...");
-        query.setSingleLine();
-        box.addView(query);
-        box.addView(Ui.button(this, "YouTube", v -> search("https://www.youtube.com/results?search_query=", query)));
-        box.addView(Ui.button(this, "YouTube Music", v -> search("https://music.youtube.com/search?q=", query)));
-        box.addView(Ui.button(this, "Spotify", v -> search("https://open.spotify.com/search/", query)));
-        content.addView(box);
+    // ---- Ekleme ve duzenleme ----
+
+    private void showAdd() {
+        String[] choices = {"🎥 Video çek", "📷 Fotoğraf çek", "🎬 Galeriden video", "🖼 Galeriden fotoğraf"};
+        new AlertDialog.Builder(this).setTitle("Ne paylaşacaksın?").setItems(choices, (d, which) -> {
+            if (which == 0) launch(new Intent(MediaStore.ACTION_VIDEO_CAPTURE), RECORD);
+            else if (which == 1) {
+                Uri target = FileProvider.getUriForFile(this, "com.treels.app.files", cameraFile());
+                Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, target)
+                        .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                i.setClipData(ClipData.newRawUri("foto", target));
+                launch(i, SNAP);
+            } else pick(which == 2 ? "video/*" : "image/*", which == 2 ? VIDEO : PHOTO);
+        }).show();
     }
 
-    private void search(String base, EditText query) {
-        String q = query.getText().toString().trim();
-        if (q.isEmpty()) { toast("Önce bir şey yaz"); return; }
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(base + Uri.encode(q))));
-        } catch (android.content.ActivityNotFoundException e) {
-            toast("Açacak uygulama bulunamadı");
+    private File cameraFile() { return new File(getCacheDir(), "camera.jpg"); }
+
+    private void pick(String type, int request) {
+        launch(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type), request);
+    }
+
+    private void launch(Intent i, int request) {
+        try { startActivityForResult(i, request); }
+        catch (ActivityNotFoundException e) { toast("Bunu açacak uygulama bulunamadı"); }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        if (result != RESULT_OK) return;
+        Uri uri = request == SNAP ? Uri.fromFile(cameraFile()) : data == null ? null : data.getData();
+        if (uri == null) return;
+        String name = request == SONG || request == NOTE_SONG ? fileName(uri) : "";
+        toast("Hazırlanıyor...");
+        new Thread(() -> {
+            File file = new File(getFilesDir(), "m_" + System.currentTimeMillis());
+            try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(file)) {
+                byte[] buffer = new byte[65536];
+                for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
+            } catch (IOException | SecurityException e) {
+                file.delete();
+                runOnUiThread(() -> toast("Dosya alınamadı"));
+                return;
+            }
+            runOnUiThread(() -> imported(request, file.getAbsolutePath(), name));
+        }).start();
+    }
+
+    private String fileName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) return c.getString(0).replaceAll("\\.[A-Za-z0-9]{2,4}$", "");
+        } catch (RuntimeException ignored) { }
+        return "Şarkı";
+    }
+
+    private void imported(int request, String path, String name) {
+        if (request == NOTE_SONG) {
+            deleteNoteSong();
+            prefs().edit().putString("noteMusic", path).putString("noteMusicName", name).apply();
+            open(2);
+        } else if (request == SONG) {
+            if (draft == null) { new File(path).delete(); return; }
+            if (!draft.music.isEmpty()) new File(draft.music).delete();
+            draft.music = path;
+            draft.musicName = name;
+            songButton.setText("♫ " + name);
+            preview.show(this, previewBox, draft);
+        } else {
+            if (draft != null) discardDraft();
+            Post p = new Post();
+            p.media = path;
+            p.photo = request == PHOTO || request == SNAP;
+            showEditor(p);
         }
     }
 
-    private void showProfile() {
+    private void discardDraft() {
+        new File(draft.media).delete();
+        if (!draft.music.isEmpty()) new File(draft.music).delete();
+        draft = null;
+    }
+
+    private void showEditor(Post p) {
+        stopAll();
+        feed = null;
+        draft = p;
+        content.removeAllViews();
         LinearLayout box = Ui.column(this);
+        previewBox = new FrameLayout(this);
+        box.addView(previewBox, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        String[] names = Effects.NAMES;
+        box.addView(chips(names, p.filter, i -> { draft.filter = i; preview.effect(i); }));
+        if (!p.photo) {
+            float[] speeds = {0.5f, 1f, 1.5f, 2f};
+            box.addView(chips(new String[]{"0.5x", "1x", "1.5x", "2x"}, 1, i -> { draft.speed = speeds[i]; preview.speed(speeds[i]); }));
+        }
+        songButton = Ui.button(this, "♫ Şarkı ekle", v -> pick("audio/*", SONG));
+        box.addView(songButton);
+        captionInput = new EditText(this);
+        captionInput.setHint("Açıklama yaz...");
+        box.addView(captionInput);
+        box.addView(Ui.button(this, "Paylaş", v -> {
+            draft.caption = captionInput.getText().toString().trim();
+            posts.add(0, draft);
+            draft = null;
+            persist();
+            open(0);
+        }));
+        box.addView(Ui.button(this, "Vazgeç", v -> open(0)));
+        content.addView(box);
+        preview.show(this, previewBox, p);
+    }
+
+    private interface Choice { void chose(int index); }
+
+    private HorizontalScrollView chips(String[] names, int selected, Choice choice) {
+        LinearLayout row = new LinearLayout(this);
+        for (int i = 0; i < names.length; i++) {
+            final int index = i;
+            TextView t = Ui.text(this, names[i], 14, Color.WHITE);
+            t.setPadding(Ui.dp(this, 14), Ui.dp(this, 8), Ui.dp(this, 14), Ui.dp(this, 8));
+            t.setBackgroundColor(i == selected ? Ui.PINK : Ui.CARD);
+            t.setOnClickListener(v -> {
+                for (int j = 0; j < row.getChildCount(); j++) row.getChildAt(j).setBackgroundColor(j == index ? Ui.PINK : Ui.CARD);
+                choice.chose(index);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.setMargins(0, Ui.dp(this, 4), Ui.dp(this, 6), Ui.dp(this, 4));
+            row.addView(t, lp);
+        }
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.addView(row);
+        return scroll;
+    }
+
+    // ---- Profil ve notlar ----
+
+    private SharedPreferences prefs() { return getSharedPreferences("treels", 0); }
+
+    private void deleteNoteSong() {
+        String old = prefs().getString("noteMusic", "");
+        if (!old.isEmpty()) new File(old).delete();
+        prefs().edit().remove("noteMusic").remove("noteMusicName").apply();
+    }
+
+    private void stopNote() {
+        if (noteMusic != null) { noteMusic.release(); noteMusic = null; }
+    }
+
+    private void showProfile() {
+        // Notlar 24 saat sonra silinir.
+        long made = prefs().getLong("noteTime", 0);
+        if (made > 0 && System.currentTimeMillis() - made > DAY) {
+            deleteNoteSong();
+            prefs().edit().remove("note").remove("noteTime").apply();
+        }
+        LinearLayout box = Ui.column(this);
+        String note = prefs().getString("note", "");
+        String song = prefs().getString("noteMusicName", "");
+        if (!note.isEmpty() || !song.isEmpty()) {
+            String text = "💭 " + note + (song.isEmpty() ? "" : "\n♫ " + song + "  (dinlemek için dokun)");
+            TextView bubble = Ui.button(this, text, v -> {
+                if (noteMusic != null) { stopNote(); return; }
+                String path = prefs().getString("noteMusic", "");
+                if (!path.isEmpty()) noteMusic = MediaBox.audio(path);
+            });
+            box.addView(bubble);
+        }
         box.addView(Ui.text(this, "@" + userName(), 26, Color.WHITE));
         int likes = 0;
         for (Post p : posts) if (p.liked) likes++;
         box.addView(Ui.text(this, posts.size() + " gönderi · " + likes + " beğeni", 15, Ui.GREY));
-        box.addView(Ui.button(this, "Adını değiştir", v -> ask("Kullanıcı adı", userName(), name -> {
-            if (!name.isEmpty()) getSharedPreferences("treels", 0).edit().putString("name", name).apply();
-            open(3);
+        box.addView(Ui.button(this, "💭 Not yaz", v -> ask("Notun", prefs().getString("note", ""), text -> {
+            prefs().edit().putString("note", text).putLong("noteTime", System.currentTimeMillis()).apply();
+            open(2);
         })));
+        box.addView(Ui.button(this, "♫ Nota şarkı ekle", v -> {
+            prefs().edit().putLong("noteTime", System.currentTimeMillis()).apply();
+            pick("audio/*", NOTE_SONG);
+        }));
+        box.addView(Ui.button(this, "Adını değiştir", v -> ask("Kullanıcı adı", userName(), name -> {
+            if (!name.isEmpty()) prefs().edit().putString("name", name).apply();
+            open(2);
+        })));
+
+        GridLayout grid = new GridLayout(this);
+        grid.setColumnCount(3);
+        int size = (getResources().getDisplayMetrics().widthPixels - Ui.dp(this, 40)) / 3;
         for (Post post : posts) {
-            String title = (post.youtube.isEmpty() ? "🎬 " : "▶ YouTube ") + post.caption;
-            TextView row = Ui.text(this, title + "\nSilmek için basılı tut", 15, Color.WHITE);
-            row.setBackgroundColor(Ui.CARD);
-            row.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
-            row.setOnLongClickListener(v -> { confirmDelete(post); return true; });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-            lp.topMargin = Ui.dp(this, 8);
-            box.addView(row, lp);
+            ImageView cell = new ImageView(this);
+            cell.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            cell.setBackgroundColor(Ui.CARD);
+            cell.setImageBitmap(thumbnail(post));
+            cell.setColorFilter(Effects.filter(post.filter));
+            cell.setOnClickListener(v -> {
+                int index = posts.indexOf(post);
+                open(0);
+                pager.setCurrentItem(index, false);
+                playCurrent();
+            });
+            cell.setOnLongClickListener(v -> { confirmDelete(post); return true; });
+            GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
+            lp.width = size - Ui.dp(this, 2);
+            lp.height = size;
+            lp.setMargins(0, 0, Ui.dp(this, 2), Ui.dp(this, 2));
+            grid.addView(cell, lp);
         }
+        box.addView(grid);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
         content.addView(scroll);
     }
 
+    private Bitmap thumbnail(Post p) {
+        if (p.photo) return MediaBox.decode(p.media, 400);
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(p.media);
+            return r.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 400, 400);
+        } catch (RuntimeException e) {
+            return null;
+        } finally {
+            try { r.release(); } catch (Exception ignored) { }
+        }
+    }
+
     private void confirmDelete(Post post) {
         new AlertDialog.Builder(this).setMessage("Bu gönderi silinsin mi?")
                 .setPositiveButton("Sil", (d, w) -> {
-                    if (!post.video.isEmpty()) new File(post.video).delete();
+                    new File(post.media).delete();
+                    if (!post.music.isEmpty()) new File(post.music).delete();
                     posts.remove(post);
                     persist();
-                    open(3);
+                    open(2);
                 })
                 .setNegativeButton("Vazgeç", null).show();
-    }
-
-    private void showAdd() {
-        String[] choices = {"Telefondan video", "YouTube linki"};
-        new AlertDialog.Builder(this).setTitle("Ne ekleyeceksin?").setItems(choices, (d, which) -> {
-            if (which == 0) {
-                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/*");
-                startActivityForResult(i, PICK_VIDEO);
-            } else {
-                ask("YouTube linkini yapıştır", "", link -> {
-                    Matcher m = Pattern.compile("(?:youtu\\.be/|v=|shorts/|embed/|live/)([A-Za-z0-9_-]{11})").matcher(link);
-                    if (!m.find()) { toast("Bu bir YouTube linki değil"); return; }
-                    Post p = new Post();
-                    p.youtube = m.group(1);
-                    publish(p);
-                });
-            }
-        }).show();
-    }
-
-    @Override protected void onActivityResult(int request, int result, Intent data) {
-        if (request != PICK_VIDEO || result != RESULT_OK || data == null || data.getData() == null) return;
-        Uri uri = data.getData();
-        toast("Video hazırlanıyor...");
-        new Thread(() -> {
-            File file = new File(getFilesDir(), "video_" + System.currentTimeMillis() + ".mp4");
-            try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(file)) {
-                byte[] buffer = new byte[65536];
-                for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
-                runOnUiThread(() -> {
-                    Post p = new Post();
-                    p.video = file.getAbsolutePath();
-                    publish(p);
-                });
-            } catch (IOException | SecurityException e) {
-                file.delete();
-                runOnUiThread(() -> toast("Video alınamadı"));
-            }
-        }).start();
-    }
-
-    private void publish(Post p) {
-        // Once kaydet; aciklama penceresi kapatilsa bile gonderi kaybolmasin.
-        posts.add(0, p);
-        persist();
-        open(0);
-        ask("Açıklama yaz", "", text -> { p.caption = text; persist(); open(0); });
     }
 
     void showComments(Post post, Runnable changed) {
@@ -234,13 +389,6 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Kapat", null).show();
     }
 
-    void share(Post post) {
-        if (post.youtube.isEmpty()) { toast("Telefondaki videoyu paylaşma, sunucu eklenince gelecek"); return; }
-        Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain")
-                .putExtra(Intent.EXTRA_TEXT, "https://youtu.be/" + post.youtube);
-        startActivity(Intent.createChooser(i, "Paylaş"));
-    }
-
     private interface Answer { void got(String text); }
 
     private void ask(String title, String current, Answer answer) {
@@ -251,7 +399,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Vazgeç", null).show();
     }
 
-    String userName() { return getSharedPreferences("treels", 0).getString("name", "treelsci"); }
+    String userName() { return prefs().getString("name", "treelsci"); }
 
     void persist() { Post.save(this, posts); }
 
@@ -260,10 +408,13 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         if (feed != null) feed.stop();
+        preview.stop();
+        stopNote();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        if (tab == 0) playCurrent();
+        if (draft != null) preview.show(this, previewBox, draft);
+        else if (tab == 0) playCurrent();
     }
 }
